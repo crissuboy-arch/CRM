@@ -35,6 +35,12 @@ jobs:
         timeout-minutes: 5
 
       - name: Typecheck
+        # O sync 2026-11-25 fez o `tsc` passar do heap default do Node (~4 GB):
+        # o upstream mediu 6,29 GB em 04/11 e usa 8192 aqui. 6144 é a primeira
+        # tentativa barata — se voltar a estourar com "heap out of memory"
+        # (exit 134), subir para 8192.
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
         run: pnpm typecheck
 
       - name: Lint
