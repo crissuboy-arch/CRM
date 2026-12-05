@@ -457,7 +457,10 @@ export const NAV_CATALOG = [
     icon: "FileText",
     group: "crm",
     section: "Preparar a venda",
-    minRole: "manager",
+    // agent, não manager: desde o #4902 o atendente importa para a própria
+    // carteira (o POST tem piso agent). Com manager aqui, a capacidade só
+    // existia para quem digitasse a URL.
+    minRole: "agent",
     // Módulo opcional da instalação, desligado por padrão (doc 68, #1621).
     modulo: "crm_b2b",
   },
@@ -973,7 +976,7 @@ export const NAV_CATALOG = [
   {
     href: "/app/metrics",
     label: "Desempenho",
-    description: "Funil e performance por atendente nos últimos 30 dias.",
+    description: "Atrito, funil e desempenho por atendente.",
     icon: "ChartBar",
     group: "analise",
     section: "Os números do período",

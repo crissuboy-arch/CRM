@@ -29,6 +29,7 @@ import {
 } from "@/lib/agenda/consulta";
 import { rotuloDoLocal } from "@/lib/agenda/locais";
 import { diaLocalISO } from "@/lib/agenda/fuso";
+import { somarDias } from "@/lib/automation/gatilho-de-data-do-funil";
 import { lerServico, primeiroLugarLivre, lugaresDoServico, type DadosDoServico } from "@/lib/agenda/servicos/consulta";
 import { MOTIVOS_DO_SERVICO } from "@/lib/agenda/servicos/motivos";
 import { rotuloLocal } from "@/lib/tempo/agora";
@@ -225,6 +226,50 @@ function faixaAmplaDoDia(dia: string): { de: Date; ate: Date } {
   };
 }
 
+/**
+ * O dia pedido JÁ PASSOU no fuso da regra? Então a resposta diz isso (#5620).
+ *
+ * A coleta corta tudo antes de `agora`, e um dia passado voltava `horarios: []`
+ * com `publicou_horarios: true` — idêntico a agenda cheia. Num caso real o modelo
+ * mandou `2026-01-09` para um "09/01" dito em dezembro e respondeu ao cliente que
+ * a data estava "reservada por outro cliente". As DUAS ferramentas que olham um
+ * `dia` passam por aqui: a que consulta e marca respondia "horário indisponível".
+ *
+ * `hoje` é o do fuso da REGRA, o mesmo em que os horários são calculados: na
+ * noite de 31/12 em São Paulo o UTC já virou o ano, e o dia 31 ainda não passou.
+ *
+ * `ultimoDia` é o fim do PERÍODO pedido (`dia` + `dias_a_frente` − 1). Período
+ * que alcança hoje é pedido legítimo: a janela já começa em `agora` e a lista
+ * traz horários de verdade. Só o período INTEIRO no passado — o "09/01" com o
+ * ano errado e `dias_a_frente` pequeno — leva o aviso.
+ */
+function avisoDeDataNoPassado(dia: string, agora: Date, fusoDaRegra: string, ultimoDia: string = dia) {
+  const hoje = diaLocalISO(agora, fusoDaRegra);
+  if (ultimoDia >= hoje) return null;
+  // A próxima vez que esse dia/mês chega: neste ano se ainda não passou, senão no
+  // seguinte. 29/02 de um ano sem ele não existe — aí não há o que sugerir.
+  const anoDeHoje = Number(hoje.slice(0, 4));
+  const diaMes = dia.slice(5);
+  const candidato = `${anoDeHoje}-${diaMes}`;
+  const proxima = candidato >= hoje ? candidato : `${anoDeHoje + 1}-${diaMes}`;
+  const existe = new Date(`${proxima}T00:00:00.000Z`).toISOString().slice(0, 10) === proxima;
+  const [a, m, d] = hoje.split("-");
+  return {
+    motivo: "data_no_passado" as const,
+    hoje,
+    ...(existe ? { proxima_ocorrencia: proxima } : {}),
+    mensagem:
+      // O período inteiro no passado consulta de `agora` em diante: a lista pode
+      // vir com horários, mas nenhum é da data pedida.
+      `${dia} já passou: hoje é ${d}/${m}/${a}. Nenhum horário desta resposta é de ${dia} — ` +
+      "lista vazia NÃO quer dizer reservado nem lotado, e horário listado é de outra data: não diga ao cliente " +
+      "que o dia está cheio nem ofereça esses horários como se fossem dele. " +
+      (existe
+        ? `Se ele disse só dia e mês, é a próxima vez que a data chega: consulte de novo com \`dia\` = ${proxima}.`
+        : "Confirme com ele a data, com o ano."),
+  };
+}
+
 /** "Seg 01/09 às 14:00" → "14:00": a hora local, na MESMA régua que o modelo fala. */
 function horaLocalDoRotulo(rotulo: string): string {
   const marca = rotulo.lastIndexOf(" às ");
@@ -341,6 +386,7 @@ export const crmFindFreeSlots: McpToolDefinition<typeof horariosLivresShape> = {
     "Lista vazia NÃO é erro e NÃO significa que a agenda está cheia: leia `publicou_horarios`. " +
     "Se ele for false, o atendente ainda não publicou os horários dele — não invente horários e " +
     "não diga que está lotado; avise que alguém da equipe confirma. " +
+    "`motivo: data_no_passado` = o `dia` já passou: nunca diga reservado; consulte `proxima_ocorrencia`. " +
     "Se `fuso_suposto` for true, o fuso da agenda não foi escolhido por ninguém, veio do padrão: " +
     "ofereça o horário pedindo confirmação em vez de afirmar. " +
     "REMARCAR — a cliente JÁ tem compromisso e pede outro dia ou hora: localize primeiro com " +
@@ -429,7 +475,20 @@ export const crmFindFreeSlots: McpToolDefinition<typeof horariosLivresShape> = {
             const local = diaLocalISO(s.inicio, consulta.fusoDaRegra);
             return comPeriodo ? local >= diaPedido : local === diaPedido;
           });
-    return payloadDeHorarios(consulta, slotsDoPeriodo, input.limite ?? HORARIOS_PADRAO);
+    // Aditivo: quem pede data válida recebe exatamente o que recebia.
+    const passado =
+      diaPedido === undefined
+        ? null
+        : avisoDeDataNoPassado(
+            diaPedido,
+            agora,
+            consulta.fusoDaRegra,
+            input.dias_a_frente === undefined ? diaPedido : somarDias(diaPedido, input.dias_a_frente - 1),
+          );
+    return {
+      ...payloadDeHorarios(consulta, slotsDoPeriodo, input.limite ?? HORARIOS_PADRAO),
+      ...(passado ?? {}),
+    };
   },
 };
 
@@ -666,6 +725,10 @@ const ENSINO_POR_CODIGO: Record<string, string> = {
     "não vem, use `crm_cancel_appointment`; se ela quer outro dia, `crm_reschedule_appointment`.",
   not_found: "não encontrei esse compromisso nesta empresa: ele não existe ou é de outra organização. Confirme com `crm_list_appointments` antes de tentar de novo.",
   internal_error: "não consegui completar agora. Avise que alguém da equipe confirma, e não repita a tentativa.",
+  idempotency_conflict:
+    "essa chave de idempotência já foi usada com outro pedido, e nada mudou. Para um pedido novo, use uma chave nova.",
+  idempotency_in_progress:
+    "o mesmo pedido, com essa chave, ainda está em curso. Nada foi feito de novo; tente outra vez em instantes, com a mesma chave.",
 };
 
 /** Captura o `ApiError` do handler e devolve recusa de NEGÓCIO, nunca exceção. */
@@ -841,6 +904,7 @@ export const crmBookAppointment: McpToolDefinition<typeof marcarShape> = {
         if (serviceComLugar && lugaresDoServico(serviceComLugar).length > 0) {
           const { livre, motivo: motivoSemLugar } = await primeiroLugarLivre(
             ctx.supabase, ctx.organizationId, serviceComLugar, input.starts_at, input.owner_user_id ?? null,
+            input.participants?.length ?? undefined,
           );
           if (!livre) {
             // O motivo real do horário (fora da programação, bloqueio...), não "lugar ocupado" fixo.
@@ -1108,6 +1172,12 @@ export const crmFindAndBookAppointment: McpToolDefinition<typeof consultarEMarca
     );
 
     if (achado === undefined) {
+      // Dia passado não tem horário nenhum: "não está livre" levaria o modelo a
+      // dizer ao cliente que alguém reservou (#5620).
+      const passado = avisoDeDataNoPassado(input.dia, agora, consulta.fusoDaRegra);
+      if (passado !== null) {
+        return { ...payloadDeHorarios(consulta, slotsDoDia, HORARIOS_PADRAO), marcado: false, ...passado };
+      }
       return {
         ...payloadDeHorarios(consulta, slotsDoDia, HORARIOS_PADRAO),
         marcado: false,
@@ -1215,6 +1285,7 @@ const remarcarShape = {
     ),
   new_starts_at: z.string().datetime({ offset: true }).describe("o novo início, vindo de `crm_find_free_slots`"),
   notes: z.string().max(2000).optional(),
+  idempotency_key: z.string().min(1).max(200).optional().describe("repetir com a mesma chave não remarca de novo (24h)"),
 };
 
 export const crmRescheduleAppointment: McpToolDefinition<typeof remarcarShape> = {
@@ -1235,9 +1306,20 @@ export const crmRescheduleAppointment: McpToolDefinition<typeof remarcarShape> =
   requiresScope: "mcp:write",
   handler: async (input, ctx) =>
     semDerrubarOTurno("remarcado", async () => {
+      // A chave do argumento ou a do cabeçalho `Idempotency-Key` do MCP: sem ela,
+      // a operação no Amigo caía no `requestId`, novo a cada requisição, e a
+      // repetição remarcava de novo (DES-1952).
+      const idempotencyKey = input.idempotency_key ?? ctx.idempotencyKey;
       const r = await alterarAgendamentoHandler(
         ctx.supabase,
-        { organization_id: ctx.organizationId, actor: ctx.actor, requestId: ctx.requestId, amigoAgentExecution: Boolean(ctx.contatoDoTurno), amigoAgentToolIds: ctx.amigoAgentToolIds },
+        {
+          organization_id: ctx.organizationId,
+          actor: ctx.actor,
+          requestId: ctx.requestId,
+          amigoAgentExecution: Boolean(ctx.contatoDoTurno),
+          amigoAgentToolIds: ctx.amigoAgentToolIds,
+          ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
+        },
         {
           id: input.appointment_id,
           starts_at: input.new_starts_at,
