@@ -27,8 +27,9 @@ jobs:
     runs-on: ubuntu-latest
     # 15 min rebentou no PR #11 (05/12): o typecheck com 8192 passa, mas o job
     # inteiro (typecheck + lint + unit + shell) precisa de mais tempo.
-    # 30 min também ficou curto (unit tests aos ~20 min) — margem para 40.
-    timeout-minutes: 40
+    # 30 min também ficou curto (unit tests aos ~20 min); 40 min ficou curto
+    # outra vez (unit tests aos ~35 min). Medido: o job precisa de ~45 min.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
 
@@ -81,9 +82,11 @@ jobs:
   # node_modules/.bin no PATH que o script herda para chamar `vitest`.
   invariants:
     runs-on: ubuntu-latest
-    # 20 min rebentou no PR #11 (05/12): o test:db, agora a correr a sério
-    # (release + tag v1.63.0 resolvidas), precisa de mais tempo.
-    timeout-minutes: 30
+    # 20 min rebentou no PR #11 (05/12): o test:db, agora a correr a sério,
+    # passa dos 20 min. 30 min também rebentou: a suíte ia em ~88% dos
+    # ficheiros (669/759, todos verdes) quando o limite a matou. Medido:
+    # precisa de ~35 min.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
 
