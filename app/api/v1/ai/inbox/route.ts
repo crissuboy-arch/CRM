@@ -14,7 +14,8 @@ import { ok, fail } from "@/lib/api/wrappers";
 import { requireRole } from "@/lib/auth/require-role";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
-import { avisoVisivelPara, resolverDestinosDosAvisos } from "@/lib/ai/inbox-destino";
+import { avisoVisivelPara, PAPEL_MINIMO_DA_CENTRAL, resolverDestinosDosAvisos } from "@/lib/ai/inbox-destino";
+import { resolverNegocioDosAvisos } from "@/lib/ai/inbox-negocio";
 import { anexarLinkDePagamento } from "@/lib/cobranca/central";
 import { traduzir } from "@/lib/i18n/dicionario";
 
@@ -30,7 +31,7 @@ const querySchema = z.object({
 
 export async function GET(req: NextRequest): Promise<Response> {
   const requestId = randomUUID();
-  const authz = await requireRole("agent", { requestId, resource: "agent_inbox_items" });
+  const authz = await requireRole(PAPEL_MINIMO_DA_CENTRAL, { requestId, resource: "agent_inbox_items" });
   if (!authz.ok) return authz.response;
   const t = (texto: string) => traduzir(texto, authz.user.idioma);
   const { org } = authz;
@@ -80,7 +81,13 @@ export async function GET(req: NextRequest): Promise<Response> {
     .or(visivel)
     .eq("status", "open");
 
-  const comDestino = await resolverDestinosDosAvisos(await createClient(), org.orgId, org.role, data);
-  const items = await anexarLinkDePagamento(admin, org.orgId, org.role, comDestino);
+  // Um client autenticado para as duas leituras da sessão: destino e negócio.
+  const leitor = await createClient();
+  const comDestino = await resolverDestinosDosAvisos(leitor, org.orgId, org.role, data);
+  // #5351: a tarefa e a conversa do negócio são traduzidas aqui, no lote, para
+  // que a tela agrupe avisos E tarefas do mesmo negócio. A lista continua 1:1
+  // com `agent_inbox_items` — o sino e o som leem esta mesma resposta.
+  const comNegocio = await resolverNegocioDosAvisos(leitor, org.orgId, comDestino);
+  const items = await anexarLinkDePagamento(admin, org.orgId, org.role, comNegocio);
   return ok({ items, open_count: openCount ?? 0 }, { requestId });
 }

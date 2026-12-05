@@ -1,13 +1,19 @@
 import Link from "next/link";
+import { Suspense } from "react";
 
 import { EntrarComGoogle } from "@/components/auth/EntrarComGoogle";
 import { LoginForm } from "@/components/auth/LoginForm";
-import { APP_DESCRIPTION, branding } from "@/lib/branding";
+import { SeOGoogleNaoEstiverDesligado } from "@/components/auth/SeOGoogleNaoEstiverDesligado";
+import { APP_DESCRIPTION } from "@/lib/branding";
+import { marcaDaSaida } from "@/lib/branding/saida";
+import { verifyInviteToken } from "@/lib/auth/invite-token";
 import { createClient } from "@/lib/supabase/server";
 import { idiomaDoVisitante } from "@/lib/i18n/idiomaAnonimo";
 import { traduzir } from "@/lib/i18n/dicionario";
+import { tituloDaTelaPublica } from "@/lib/i18n/titulo-da-tela-publica";
 
-export const metadata = { title: "Entrar" };
+// A aba no idioma do visitante, como o corpo (`lib/i18n/titulo-da-tela-publica.ts`).
+export const generateMetadata = () => tituloDaTelaPublica((t) => t("Entrar"));
 
 export default async function LoginPage({
   searchParams,
@@ -15,6 +21,8 @@ export default async function LoginPage({
   searchParams: Promise<{ next?: string; reset?: string; error?: string }>;
 }) {
   const { next, reset, error } = await searchParams;
+  const invite = typeof next === "string" ? next.match(/^\/team\/accept-invite\/([^/?#]+)$/)?.[1] : undefined;
+  const convite = invite ? verifyInviteToken(invite) : null;
   // Fora da árvore de `app/app/layout.tsx` — sem `IdiomaProvider` do lado do
   // servidor (o cliente já tem o seu, montado em `app/(public)/layout.tsx`).
   // Quase nunca há sessão aqui (é a própria tela de entrar), mas resolve do
@@ -27,12 +35,15 @@ export default async function LoginPage({
     (user?.user_metadata?.locale as string | undefined) ?? null,
   );
   const t = (texto: string) => traduzir(texto, idioma);
+  // O nome vem do banco (marca da instalação) acima do .env, e nunca lança —
+  // `branding()` só lê o .env, e a marca gravada pela tela não chegaria aqui.
+  const marca = await marcaDaSaida(null);
 
   return (
     <div className="space-y-6">
       <div className="space-y-1.5 text-center">
         <h1 className="text-2xl font-semibold tracking-tight">{t("Entrar")}</h1>
-        <p className="text-sm text-muted-foreground">{branding().name}</p>
+        <p className="text-sm text-muted-foreground">{marca.nome}</p>
         <p className="text-xs text-muted-foreground">{APP_DESCRIPTION}</p>
       </div>
       {reset === "success" && (
@@ -139,8 +150,15 @@ export default async function LoginPage({
           )}
         </div>
       )}
-      <LoginForm next={next} />
-      <EntrarComGoogle next={next} />
+      <LoginForm next={next} email={convite?.email} />
+      {/* O botão some quando o GoTrue diz que o Google está desligado (#5504).
+          A pergunta tem prazo de segundos: dentro do Suspense, só o botão
+          espera — o formulário acima sai na hora. */}
+      <Suspense fallback={null}>
+        <SeOGoogleNaoEstiverDesligado>
+          <EntrarComGoogle next={next} />
+        </SeOGoogleNaoEstiverDesligado>
+      </Suspense>
       <div className="space-y-2 text-center text-sm">
         <p>
           <Link
@@ -152,7 +170,10 @@ export default async function LoginPage({
         </p>
         <p className="text-muted-foreground">
           {t("Não tem conta?")}{" "}
-          <Link href="/signup" className="font-medium text-foreground underline underline-offset-4">
+          <Link
+            href={convite && invite ? `/signup?invite=${encodeURIComponent(invite)}` : "/signup"}
+            className="font-medium text-foreground underline underline-offset-4"
+          >
             {t("Criar conta")}
           </Link>
         </p>

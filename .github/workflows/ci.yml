@@ -25,7 +25,12 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # 15 min rebentou no PR #11 (05/12): o typecheck com 8192 passa, mas o job
+    # inteiro (typecheck + lint + unit + shell) precisa de mais tempo.
+    # 30 min também ficou curto (unit tests aos ~20 min); 40 min ficou curto
+    # outra vez (unit tests aos ~35 min); 60 min ficou curto outra vez
+    # (unit tests aos ~46 min). Medido: o job precisa de ~65 min.
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v7
 
@@ -35,6 +40,12 @@ jobs:
         timeout-minutes: 5
 
       - name: Typecheck
+        # O sync 2026-11-25 fez o `tsc` passar do heap default do Node (~4 GB):
+        # o upstream mediu 6,29 GB em 04/11 e usa 8192 aqui. 6144 estourou com
+        # "heap out of memory" (exit 134) no PR #11 em 05/12 (~6,05 GB) — por
+        # isso 8192, o valor do upstream.
+        env:
+          NODE_OPTIONS: --max-old-space-size=8192
         run: pnpm typecheck
 
       - name: Lint
@@ -72,7 +83,12 @@ jobs:
   # node_modules/.bin no PATH que o script herda para chamar `vitest`.
   invariants:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # 20 min rebentou no PR #11 (05/12): o test:db, agora a correr a sério,
+    # passa dos 20 min. 30 min também rebentou: a suíte ia em ~88% dos
+    # ficheiros (669/759, todos verdes) quando o limite a matou. 45 min
+    # também rebentou: 697/759 ficheiros quando o limite a matou. Medido:
+    # precisa de ~50 min.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
 
